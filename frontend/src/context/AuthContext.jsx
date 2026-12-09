@@ -1,40 +1,55 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react'
-import { api, setAccessToken, setRefreshToken, getRefreshToken, onAuthenticationLost } from '../api/client.js'
+import { useQueryClient } from '@tanstack/react-query'
+import {
+  api,
+  setAccessToken,
+  setRefreshToken,
+  getRefreshToken,
+  onAuthenticationLost,
+  blacklistRefreshToken
+} from '../api/client.js'
 
 const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
+  const queryClient = useQueryClient()
   const [user, setUser] = useState(null)
   const [status, setStatus] = useState('checking') // checking | authed | anon
 
   const clearSession = useCallback(() => {
     setAccessToken(null)
     setRefreshToken(null)
+    queryClient.clear()
     setUser(null)
     setStatus('anon')
-  }, [])
+  }, [queryClient])
 
   useEffect(() => {
     onAuthenticationLost(clearSession)
   }, [clearSession])
 
   useEffect(() => {
-    // On load, try to silently resume a session from the stored refresh
-    // token by hitting a protected endpoint - the api client's 401 handler
-    // will attempt a refresh automatically.
+    // Resume from the stored refresh token. The access token is memory-only,
+    // so a reload always has to rotate the refresh token first.
     const refresh = getRefreshToken()
     if (!refresh) {
       setStatus('anon')
-      return
+      return undefined
     }
+    let cancelled = false
     api
       .get('/auth/me/')
       .then((data) => {
+        if (cancelled) return
         setUser(data)
         setStatus('authed')
       })
-      .catch(() => setStatus('anon'))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      .catch(() => {
+        if (!cancelled) setStatus('anon')
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const login = async (username, password) => {
@@ -51,7 +66,8 @@ export function AuthProvider({ children }) {
     await login(username, password)
   }
 
-  const logout = () => {
+  const logout = async () => {
+    await blacklistRefreshToken()
     clearSession()
   }
 

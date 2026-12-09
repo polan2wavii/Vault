@@ -18,7 +18,13 @@ export default function Login() {
       await login(username, password)
       navigate('/')
     } catch (err) {
-      setError('Incorrect username or password.')
+      if (err.status === 400 || err.status === 401) {
+        setError('Incorrect username or password.')
+      } else if (err.status === 429) {
+        setError('Too many attempts. Wait a minute and try again.')
+      } else {
+        setError(err.message || 'Could not sign in.')
+      }
     } finally {
       setBusy(false)
     }

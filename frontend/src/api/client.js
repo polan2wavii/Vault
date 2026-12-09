@@ -1,17 +1,29 @@
 // Thin fetch wrapper around the Django REST API.
 //
-// The access token is kept in memory only (see AuthContext) - never in
-// localStorage - so it can't be lifted by an XSS payload reading storage.
-// The refresh token is kept in localStorage as a pragmatic trade-off for a
-// portfolio project; a production deployment would issue it as an
-// httpOnly, Secure, SameSite=Strict cookie instead so client-side JS can
-// never read it at all.
+// The access token lives in memory only, so it disappears on reload and is
+// not sitting in localStorage for an XSS payload to read. The refresh token
+// is in localStorage so a session can resume; logout blacklists it. A
+// production deployment would issue that refresh token as an httpOnly,
+// Secure, SameSite=Strict cookie instead.
+//
+// Refresh tokens rotate, and the server blacklists the one it just accepted.
+// This client has to store the replacement or the next refresh fails closed
+// and the session dies.
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api'
 const REFRESH_KEY = 'vault:refresh_token'
 
 let accessToken = null
 let onAuthLost = () => {}
+let refreshInFlight = null
+
+export class ApiError extends Error {
+  constructor(message, status) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
 
 export function setAccessToken(token) {
   accessToken = token
@@ -30,39 +42,97 @@ export function onAuthenticationLost(handler) {
   onAuthLost = handler
 }
 
-async function refreshAccessToken() {
+async function performRefresh() {
   const refresh = getRefreshToken()
   if (!refresh) return false
-  const res = await fetch(`${API_URL}/auth/token/refresh/`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refresh })
-  })
-  if (!res.ok) return false
+
+  let res
+  try {
+    res = await fetch(`${API_URL}/auth/token/refresh/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      body: JSON.stringify({ refresh })
+    })
+  } catch {
+    return false
+  }
+
+  if (!res.ok) {
+    // 401/400 means this refresh token is expired, rotated, or blacklisted.
+    // A 5xx should keep it so a later retry can still succeed.
+    if (res.status === 401 || res.status === 400) setRefreshToken(null)
+    return false
+  }
+
   const data = await res.json()
+  if (!data.access) return false
   setAccessToken(data.access)
+  if (data.refresh) setRefreshToken(data.refresh)
   return true
 }
 
+function refreshAccessToken() {
+  if (!refreshInFlight) {
+    refreshInFlight = performRefresh().finally(() => {
+      refreshInFlight = null
+    })
+  }
+  return refreshInFlight
+}
+
+export async function blacklistRefreshToken() {
+  const refresh = getRefreshToken()
+  if (!refresh) return
+  try {
+    await fetch(`${API_URL}/auth/token/blacklist/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      body: JSON.stringify({ refresh })
+    })
+  } catch {
+    // Local logout still proceeds when the server is unreachable.
+  }
+}
+
+function sessionFailure() {
+  if (!getRefreshToken()) {
+    setAccessToken(null)
+    onAuthLost()
+    throw new ApiError('Session expired', 401)
+  }
+  throw new ApiError('Could not reach the server.', 0)
+}
+
 async function request(path, { method = 'GET', body, auth = true, retry = true } = {}) {
+  if (auth && !accessToken) {
+    const refreshed = await refreshAccessToken()
+    if (!refreshed) sessionFailure()
+  }
+
   const headers = { 'Content-Type': 'application/json' }
   if (auth && accessToken) headers.Authorization = `Bearer ${accessToken}`
 
-  const res = await fetch(`${API_URL}${path}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined
-  })
+  let res
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      method,
+      headers,
+      credentials: 'omit',
+      body: body !== undefined ? JSON.stringify(body) : undefined
+    })
+  } catch {
+    throw new ApiError('Could not reach the server.', 0)
+  }
 
   if (res.status === 401 && auth && retry) {
+    setAccessToken(null)
     const refreshed = await refreshAccessToken()
     if (refreshed) {
       return request(path, { method, body, auth, retry: false })
     }
-    setAccessToken(null)
-    setRefreshToken(null)
-    onAuthLost()
-    throw new Error('Session expired')
+    sessionFailure()
   }
 
   if (!res.ok) {
@@ -73,7 +143,7 @@ async function request(path, { method = 'GET', body, auth = true, retry = true }
     } catch {
       detail = res.statusText
     }
-    throw new Error(detail || `Request failed (${res.status})`)
+    throw new ApiError(detail || `Request failed (${res.status})`, res.status)
   }
 
   if (res.status === 204) return null

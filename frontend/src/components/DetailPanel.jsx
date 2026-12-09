@@ -3,23 +3,40 @@ import { generatePassword } from '../utils/password.js'
 
 const emptyForm = { app: '', username: '', password: '', notes: '' }
 
-export default function DetailPanel({ entry, isNew, onSave, onDelete, onCopy }) {
+export default function DetailPanel({ entry, isNew, onSave, onDelete, onCopy, saving = false }) {
   const [form, setForm] = useState(emptyForm)
   const [showPassword, setShowPassword] = useState(false)
 
   useEffect(() => {
     if (entry) {
       setForm({
-        app: entry.app,
-        username: entry.username,
-        password: entry.password,
-        notes: entry.notes
+        app: entry.app || '',
+        username: entry.username || '',
+        password: entry.password || '',
+        notes: entry.notes || ''
       })
     } else if (isNew) {
       setForm(emptyForm)
     }
     setShowPassword(false)
   }, [entry, isNew])
+
+  if (entry?.unreadable) {
+    return (
+      <div className="panel">
+        <div className="empty-panel">
+          <div className="t1">Cannot decrypt this box</div>
+          <div className="t2">
+            The saved ciphertext did not open with this master password. You can delete it.
+            The server never had the plaintext, so it cannot be recovered there.
+          </div>
+          <button className="btn btn-danger" type="button" onClick={() => onDelete(entry.id)} disabled={saving}>
+            Delete box
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   if (!entry && !isNew) {
     return (
@@ -123,13 +140,13 @@ export default function DetailPanel({ entry, isNew, onSave, onDelete, onCopy }) 
       <div className="actions">
         <div>
           {entry && (
-            <button className="btn btn-danger" onClick={() => onDelete(entry.id)}>
+            <button className="btn btn-danger" type="button" onClick={() => onDelete(entry.id)} disabled={saving}>
               Delete box
             </button>
           )}
         </div>
-        <button className="btn btn-primary" onClick={handleSave}>
-          {entry ? 'Save changes' : 'Add box'}
+        <button className="btn btn-primary" type="button" onClick={handleSave} disabled={saving || !form.app.trim()}>
+          {saving ? 'Saving...' : entry ? 'Save changes' : 'Add box'}
         </button>
       </div>
     </div>

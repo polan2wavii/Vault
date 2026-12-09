@@ -14,17 +14,37 @@ export default function UnlockScreen({ onUnlocked }) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
+    let cancelled = false
     fetchVaultProfile()
       .then((data) => {
+        if (cancelled) return
         setProfile(data)
         setHasProfile(true)
+        setLoadError('')
       })
-      .catch(() => setHasProfile(false))
-      .finally(() => setChecking(false))
-  }, [])
+      .catch((err) => {
+        if (cancelled) return
+        // Only a missing profile means "create a vault". A network or auth
+        // failure must not offer to overwrite the encryption parameters.
+        if (err.status === 404) {
+          setHasProfile(false)
+          setLoadError('')
+        } else {
+          setLoadError(err.message || 'Could not reach the server.')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setChecking(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [attempt])
 
   const handleSetup = async (e) => {
     e.preventDefault()
@@ -43,6 +63,8 @@ export default function UnlockScreen({ onUnlocked }) {
       const key = await deriveKeyFromPassword(password, salt)
       const verifier = await createVerifier(key)
       await createVaultProfile({ salt, verifier })
+      setPassword('')
+      setConfirm('')
       onUnlocked(key)
     } catch (err) {
       setError(err.message || 'Something went wrong setting up the vault.')
@@ -66,6 +88,7 @@ export default function UnlockScreen({ onUnlocked }) {
         setBusy(false)
         return
       }
+      setPassword('')
       onUnlocked(key)
     } catch (err) {
       setError('Incorrect master password.')
@@ -96,7 +119,23 @@ export default function UnlockScreen({ onUnlocked }) {
           </svg>
         </div>
 
-        {hasProfile ? (
+        {loadError ? (
+          <>
+            <h2>Could not open the vault</h2>
+            <p className="unlock-sub">{loadError}</p>
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => {
+                setChecking(true)
+                setLoadError('')
+                setAttempt((n) => n + 1)
+              }}
+            >
+              Try again
+            </button>
+          </>
+        ) : hasProfile ? (
           <>
             <h2>Unlock your vault</h2>
             <p className="unlock-sub">Enter your master password to decrypt your saved boxes.</p>
@@ -114,17 +153,17 @@ export default function UnlockScreen({ onUnlocked }) {
               </button>
             </form>
             <p className="unlock-sub" style={{ marginTop: 18, marginBottom: 0 }}>
-              There's no password recovery here by design — if it's truly lost, the vault entries
-              can't be decrypted by anyone, including us.
+              There is no password recovery here by design. If the master password is lost, the
+              vault entries cannot be decrypted by anyone, including us.
             </p>
           </>
         ) : (
           <>
             <h2>Create your vault</h2>
             <p className="unlock-sub">
-              Choose a master password. It encrypts everything you store here — it's different
-              from your account password, and it's never sent to the server. If you lose it,
-              your data can't be recovered.
+              Choose a master password. It encrypts everything you store here and is different
+              from your account password. It is never sent to the server. If you lose it, your
+              data cannot be recovered.
             </p>
             <form onSubmit={handleSetup}>
               <input

@@ -42,8 +42,8 @@ export default function Register() {
         </div>
         <h2>Create an account</h2>
         <p className="unlock-sub">
-          This is your login to the app — separate from the master password that encrypts
-          your vault, which you'll set up next.
+          This is your login to the app. It is separate from the master password that
+          encrypts your vault, which you will set up next.
         </p>
         <form onSubmit={handleSubmit}>
           <input
