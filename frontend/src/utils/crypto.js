@@ -5,11 +5,19 @@
 // stores/returns {iv, data} ciphertext blobs it cannot read. Losing the
 // master password means losing the data - there is no server-side reset.
 
-const PBKDF2_ITERATIONS = 250000
+// SHA-256, 250,000 iterations. Web Crypto has no Argon2. Raising this
+// constant changes the derived key, so existing vaults would not unlock.
+export const PBKDF2_ITERATIONS = 250000
 const VERIFIER_PLAINTEXT = 'vault-unlock-check'
 
 function bufToBase64(buf) {
-  return btoa(String.fromCharCode(...new Uint8Array(buf)))
+  const bytes = new Uint8Array(buf)
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
 }
 
 function base64ToBuf(b64) {

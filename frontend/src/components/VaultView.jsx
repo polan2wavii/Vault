@@ -23,16 +23,39 @@ export default function VaultView({ vaultKey, onLock }) {
 
   // Each row from the API is opaque ciphertext ({iv, data}); we decrypt it
   // client-side right after fetching, using the key derived at unlock time.
+  // The user id is part of the key so one account cannot be shown another
+  // account's decrypted entries from the in-memory cache.
+  const queryKey = ['vault-entries', user?.id]
   const entriesQuery = useQuery({
-    queryKey: ['vault-entries'],
+    queryKey,
+    enabled: Boolean(user && vaultKey),
     queryFn: async () => {
       const rows = await fetchEntries()
-      return Promise.all(
-        rows.map(async (row) => {
+      const decrypted = []
+      for (const row of rows) {
+        try {
           const fields = await decryptEntry(vaultKey, { iv: row.iv, data: row.data })
-          return { id: row.id, ...fields, updatedAt: row.updated_at }
-        })
-      )
+          decrypted.push({
+            id: row.id,
+            app: fields.app || '',
+            username: fields.username || '',
+            password: fields.password || '',
+            notes: fields.notes || '',
+            updatedAt: row.updated_at
+          })
+        } catch {
+          decrypted.push({
+            id: row.id,
+            app: 'Unreadable entry',
+            username: '',
+            password: '',
+            notes: '',
+            updatedAt: row.updated_at,
+            unreadable: true
+          })
+        }
+      }
+      return decrypted
     }
   })
 
@@ -45,7 +68,7 @@ export default function VaultView({ vaultKey, onLock }) {
       return { row, fields }
     },
     onSuccess: ({ row, fields }) => {
-      queryClient.setQueryData(['vault-entries'], (old = []) => [
+      queryClient.setQueryData(queryKey, (old = []) => [
         ...old,
         { id: row.id, ...fields, updatedAt: row.updated_at }
       ])
@@ -63,7 +86,7 @@ export default function VaultView({ vaultKey, onLock }) {
       return { row, id, fields }
     },
     onSuccess: ({ row, id, fields }) => {
-      queryClient.setQueryData(['vault-entries'], (old = []) =>
+      queryClient.setQueryData(queryKey, (old = []) =>
         old.map((e) => (e.id === id ? { id, ...fields, updatedAt: row.updated_at } : e))
       )
       showToast('Box saved')
@@ -74,7 +97,7 @@ export default function VaultView({ vaultKey, onLock }) {
   const deleteMutation = useMutation({
     mutationFn: (id) => deleteEntry(id),
     onSuccess: (_data, id) => {
-      queryClient.setQueryData(['vault-entries'], (old = []) => old.filter((e) => e.id !== id))
+      queryClient.setQueryData(queryKey, (old = []) => old.filter((e) => e.id !== id))
       setActiveId(null)
       showToast('Box deleted')
     },
@@ -100,8 +123,11 @@ export default function VaultView({ vaultKey, onLock }) {
   }
 
   const handleDelete = (id) => {
+    if (!window.confirm('Delete this box? This cannot be undone.')) return
     deleteMutation.mutate(id)
   }
+
+  const saving = createMutation.isPending || updateMutationFn.isPending
 
   const handleCopy = (text, btn) => {
     if (!text) return
@@ -123,6 +149,13 @@ export default function VaultView({ vaultKey, onLock }) {
     <div className="app">
       <Header count={entries.length} username={user?.username} onLock={onLock} onLogout={logout} />
 
+      {entriesQuery.isLoading && <p className="vault-banner">Decrypting your boxes locally...</p>}
+      {entriesQuery.isError && (
+        <p className="vault-banner error">
+          Could not load your boxes. {entriesQuery.error?.message}
+        </p>
+      )}
+
       <div className="layout">
         <Sidebar
           entries={entries}
@@ -138,6 +171,7 @@ export default function VaultView({ vaultKey, onLock }) {
           onSave={handleSave}
           onDelete={handleDelete}
           onCopy={handleCopy}
+          saving={saving}
         />
       </div>
 

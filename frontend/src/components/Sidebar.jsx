@@ -11,10 +11,10 @@ export default function Sidebar({
     .filter(
       (e) =>
         !q ||
-        e.app.toLowerCase().includes(q) ||
+        (e.app || '').toLowerCase().includes(q) ||
         (e.username || '').toLowerCase().includes(q)
     )
-    .sort((a, b) => a.app.localeCompare(b.app))
+    .sort((a, b) => (a.app || '').localeCompare(b.app || ''))
 
   return (
     <div className="sidebar">
